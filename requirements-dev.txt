@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8.0
+flet-cli==1.1.4
+pyinstaller>=6.10
