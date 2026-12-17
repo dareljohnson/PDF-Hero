@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PDFHero
+GenericName=PDF Viewer
+Comment=Fast, private PDF reader
+Exec=/usr/bin/pdfhero %f
+Icon=pdfhero
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;application/x-pdf;
+StartupNotify=true
+StartupWMClass=com.dareljohnson.PDFHero

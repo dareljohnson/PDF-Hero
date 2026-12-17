@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdfhero"
+version = "1.0.0"
+description = "Fast, private desktop PDF viewer built with Flet and PyMuPDF"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "AGPL-3.0-or-later" }
+authors = [{ name = "PDFHero contributors" }]
+keywords = ["pdf", "pdf-viewer", "flet", "pymupdf", "desktop"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications",
+    "Environment :: Win32 (MS Windows)",
+    "Environment :: MacOS X",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Topic :: Office/Business",
+    "Topic :: Multimedia :: Graphics :: Viewers",
+]
+dependencies = [
+    "flet==1.1.4",
+    "flet-desktop==1.1.4",
+    "pymupdf==1.28.2",
+    "pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "flet-cli==1.1.4",
+    "pyinstaller>=6.10",
+]
+
+[project.scripts]
+pdfhero = "pdfhero.app:run"
+
+[project.urls]
+Homepage = "https://github.com/dareljohnson/PDF-Hero"
+Repository = "https://github.com/dareljohnson/PDF-Hero"
+Issues = "https://github.com/dareljohnson/PDF-Hero/issues"
+Changelog = "https://github.com/dareljohnson/PDF-Hero/releases"
+
+[tool.setuptools.packages.find]
+include = ["pdfhero*"]
+
+[tool.setuptools.package-data]
+pdfhero = ["assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

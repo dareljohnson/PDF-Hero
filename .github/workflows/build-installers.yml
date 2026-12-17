@@ -1,0 +1,140 @@
+name: Build installers
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: builds-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Tests (Python 3.10)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+      - name: Run unit tests
+        run: python -m pytest tests -q
+
+  windows:
+    name: Windows 11 installer (x64)
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          architecture: "x64"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build app and installer
+        shell: pwsh
+        run: ./packaging/windows/build_windows.ps1 -SkipDeps
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/installer/PDFHero-*-windows-x64-setup.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux packages (.deb + .AppImage, x64)
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils dpkg-dev file curl
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+      - name: Build .deb and AppImage
+        run: |
+          chmod +x packaging/linux/build_linux.sh
+          SKIP_DEPS=1 ./packaging/linux/build_linux.sh
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/PDFHero-*-linux-x64.deb
+            dist/PDFHero-*-linux-x64.AppImage
+          if-no-files-found: error
+
+  macos:
+    name: macOS Intel installer (.dmg, x64)
+    needs: test
+    if: github.event_name != 'pull_request'
+    # macos-15-intel is GitHub's x86_64 (Intel) runner. macos-13 was retired.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          architecture: "x64"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+      - name: Build .app and .dmg
+        run: |
+          chmod +x packaging/macos/build_macos.sh
+          SKIP_DEPS=1 ./packaging/macos/build_macos.sh
+      - name: Upload macOS disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-intel-dmg
+          path: |
+            dist/PDFHero-*-macos-x64.dmg
+            dist/PDFHero-*-macos-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all installers
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: List artifacts
+        run: find artifacts -type f -printf '%p (%k KB)\n' | sort
+      - name: Create release and attach installers
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/windows-installer/*.exe
+            artifacts/linux-packages/*.deb
+            artifacts/linux-packages/*.AppImage
+            artifacts/macos-intel-dmg/*.dmg
