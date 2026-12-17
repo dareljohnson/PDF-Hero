@@ -59,10 +59,10 @@ Pre-built installers are attached to [GitHub Releases](https://github.com/darelj
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| **Windows 11 (x64)** | `PDFHero-1.0.0-windows-x64-setup.exe` | Per-user install, Start Menu / optional desktop shortcut, registers PDFHero under *Default apps* and *Open with*. |
-| **Linux (x64)** | `PDFHero-1.0.0-linux-x64.deb` | For Ubuntu 22.04+, Debian 12+, Linux Mint 21+ and derivatives. Installs `/usr/bin/pdfhero`, desktop entry and icon. |
-| **Linux (x64)** | `PDFHero-1.0.0-linux-x64.AppImage` | Portable; `chmod +x` and run. No installation required. |
-| **macOS (Intel, x64)** | `PDFHero-1.0.0-macos-x64.dmg` | Drag **PDFHero** into *Applications*. |
+| **Windows 11 (x64)** | `PDFHero-1.0.1-windows-x64-setup.exe` | Per-user install, Start Menu / optional desktop shortcut, registers PDFHero under *Default apps* and *Open with*. |
+| **Linux (x64)** | `PDFHero-1.0.1-linux-x64.deb` | For Ubuntu 22.04+, Debian 12+, Linux Mint 21+ and derivatives. Installs `/usr/bin/pdfhero`, desktop entry and icon. |
+| **Linux (x64)** | `PDFHero-1.0.1-linux-x64.AppImage` | Portable; `chmod +x` and run. No installation required. |
+| **macOS (Intel, x64)** | `PDFHero-1.0.1-macos-x64.dmg` | Drag **PDFHero** into *Applications*. |
 
 > **Notes**
 > - Builds are not code-signed with a paid certificate. On macOS, the first launch of the ad-hoc signed app may
@@ -146,7 +146,7 @@ pdfhero/
     platform.py          default-viewer registration for Linux / Windows / macOS
   ui/
     app.py               PDFHeroApp controller: state, render queue, shortcuts, dialogs, focus mode
-    viewer.py            virtualised page column (nested ListViews), slots, link hotspots
+    viewer.py            virtualised page column: pooled page slots positioned inside a tall Stack
     sidebar.py           Pages / Outline / Saved / Search tabs and thumbnail pipeline
     chrome.py            header, toolbar, status bar, presentation pill
     welcome.py           welcome screen, recents, feature strip
@@ -156,7 +156,7 @@ pdfhero/
 scripts/
   make_icon.py           renders the brand icon into every format
   make_sample_pdf.py     builds docs/PDFHero-Sample.pdf
-tests/                   59 unit tests (no GUI required)
+tests/                   60 unit tests (no GUI required)
 packaging/
   windows/               build_windows.ps1 + Inno Setup installer.iss
   linux/                 build_linux.sh + pdfhero.desktop
@@ -170,6 +170,11 @@ docs/                    PDFHero-Sample.pdf and screenshots
 - **One lock, many callers.** `PdfSession` serialises every PyMuPDF call with an `RLock`, so metadata reads,
   search and rendering can be requested from any thread. Rendering runs on a single background consumer fed by a
   priority queue (visible pages first, then overscan, then thumbnails); stale jobs are dropped by key/token.
+- **Virtualised viewer and thumbnails.** The scroll content is a single Stack as tall as the whole document;
+  only a small recycled pool of page slots (and thumbnail rows) is bound to the pages around the viewport. Flet's
+  widget count is therefore O(visible pages) rather than O(document pages): opening, navigating, zooming or
+  re-theming an 18,000-page PDF takes fractions of a second, and jump-to-page is O(log n) layout maths plus a
+  scroll-to-offset on a one-child list.
 - **Keys everywhere.** A page bitmap is identified by `(document, kind, page, pixel width, rotation, tone, highlight state)`.
   Requests can be satisfied from an exact cache hit, a nearest-resolution preview (stretched immediately while the
   crisp bitmap renders), or queued. Cache entries are bounded to 96 MB (LRU).
@@ -207,7 +212,7 @@ Local notes:
 To publish a release:
 
 ```bash
-git tag v1.0.0 && git push origin v1.0.0
+git tag v1.0.1 && git push origin v1.0.1
 ```
 
 ## License

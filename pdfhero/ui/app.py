@@ -124,7 +124,7 @@ class PDFHeroApp:
         self._wanted_thumbs: set[tuple] = set()
         self._cache: "OrderedDict[tuple, bytes]" = OrderedDict()
         self._cache_bytes: int = 0
-        self._links_loaded: set[int] = set()
+        self._links_cache: dict[int, tuple[PageLink, ...]] = {}
         self._render_loop_task: Optional[asyncio.Task] = None
 
         # Interaction state
@@ -311,7 +311,7 @@ class PDFHeroApp:
         p = self.palette
         self.render_gen += 1
         panel_gen = self.render_gen
-        self._links_loaded = set()
+        self._links_cache = {}
 
         self.viewer_panel = ViewerPanel(self)
         self.viewer_panel.gen = panel_gen
@@ -867,19 +867,19 @@ class PDFHeroApp:
         if session is None or panel is None or panel.tab != "pages" or self.focus_mode:
             self._wanted_thumbs = set()
             return
+        pages = sorted({page for page in pages if 0 <= page < session.page_count})
+        panel.sync_thumb_pages(pages)
         dpr = self.dpr
         new_wanted: set[tuple] = set()
         for page in pages:
-            if not (0 <= page < session.page_count):
-                continue
-            item = panel.thumb_items.get(page)
-            if item is None:
+            slot = panel.thumb_assigned.get(page)
+            if slot is None:
                 continue
             w_pt, _ = session.display_size(page, self.rotation)
-            px_w = int(clamp(round(item.width * dpr), 48, 480))
+            px_w = int(clamp(round(slot.width * dpr), 48, 480))
             key = (self.doc_token, "thumb", page, px_w, self.rotation % 360, self.tone, None)
             new_wanted.add(key)
-            if item.displayed_key == key:
+            if slot.displayed_key == key:
                 continue
             cached, ckey = self._cache_lookup(key)
             if cached is not None:
@@ -889,6 +889,17 @@ class PDFHeroApp:
             scale = px_w / max(1.0, w_pt)
             self._queue_job("thumb", key, page, scale, 5.0 + page * 0.01, self.rotation, self.tone, (), None)
         self._wanted_thumbs = new_wanted
+
+    def _get_links(self, page: int) -> tuple[PageLink, ...]:
+        """Links for ``page`` at the current rotation, computed at most once per view."""
+        cached = self._links_cache.get(page)
+        if cached is None:
+            try:
+                cached = self.session.links(page, self.rotation) if self.session is not None else ()
+            except Exception:
+                cached = ()
+            self._links_cache[page] = cached
+        return cached
 
     # ================================================================== render pipeline
     def _highlight_state(self, page: int) -> tuple[Optional[tuple], tuple, Optional[int]]:
@@ -985,25 +996,25 @@ class PDFHeroApp:
         if session is None or layout is None or panel is None or panel.gen != self.render_gen:
             return
         vh = self.viewport_h
+        last_index = len(layout.pages) - 1
         first, last = layout.visible_range(self.scroll_y, vh, overscan=0.75)
         if last < first:
+            panel.sync_pages([])
             self._wanted = set()
             return
         start = max(0, first - 1)
-        end = min(len(layout.pages) - 1, last + 1)
+        end = min(last_index, last + 1)
+        pages = list(range(start, end + 1))
+        # Bind recycled slots to the pages around the viewport (O(visible pages)).
+        panel.sync_pages(pages)
         strict_first, strict_last = layout.visible_range(self.scroll_y, vh, overscan=0.0)
         center_view = self.scroll_y + vh * 0.5
         new_wanted: set[tuple] = set()
-        for page in range(start, end + 1):
+        for page in pages:
             key, scale, rects, active = self._page_request(page)
             new_wanted.add(key)
-            if strict_last >= strict_first and strict_first <= page <= strict_last and page not in self._links_loaded:
-                self._links_loaded.add(page)
-                try:
-                    links = session.links(page, self.rotation)
-                except Exception:
-                    links = ()
-                panel.set_links(page, links)
+            if strict_last >= strict_first and strict_first <= page <= strict_last:
+                panel.set_links(page, self._get_links(page))
             cached, ckey = self._cache_lookup(key)
             if cached is not None:
                 panel.apply_image(page, ckey, cached, exact=(ckey == key))

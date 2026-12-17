@@ -167,6 +167,19 @@ def test_visible_range_empty_document():
     assert layout.scroll_to_page(0) == 0.0
 
 
+def test_doclayout_caches_page_tops_for_fast_hit_testing():
+    layout = build_layout([A4, A4, A4], 1.0, 0, 900.0, 600.0)
+    assert layout.tops == tuple(p.y for p in layout.pages)
+    assert layout.page_tops is layout.tops
+    # Hit-testing on a large document stays cheap and correct.
+    big = build_layout([A4] * 20000, 1.0, 0, 900.0, 600.0)
+    assert len(big.tops) == 20000
+    index = 12345
+    offset = big.scroll_to_page(index, 600.0)
+    assert big.page_at(offset, 600.0) == index
+    assert big.visible_range(offset, 600.0)[0] >= index - 1
+
+
 def test_visible_pages_list_and_page_clamping():
     layout = build_layout([A4, A4], 1.0, 0, 900.0, 600.0)
     assert layout.visible_pages(0.0) == [0]
