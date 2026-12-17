@@ -72,6 +72,12 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 ; in Windows Settings > Apps > Default apps.
 ; ---------------------------------------------------------------------------
 [Registry]
+; Parent keys are listed before their children: Inno processes uninstall
+; entries in reverse order, so children are removed before their parents.
+Root: HKA; Subkey: "Software\PDFHero"; ValueType: none; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\PDFHero\Capabilities"; ValueType: none; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\PDFHero.exe"; ValueType: none; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\PDFHero.exe\shell"; ValueType: none; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\PDFHero.pdf"; ValueType: string; ValueName: ""; ValueData: "PDF Document"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\PDFHero.pdf"; ValueType: string; ValueName: "Content Type"; ValueData: "application/pdf"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\PDFHero.pdf"; ValueType: string; ValueName: "PerceivedType"; ValueData: "document"; Flags: uninsdeletekey
