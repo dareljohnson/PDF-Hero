@@ -160,6 +160,9 @@ class DocLayout:
     viewport_height: float
     content_width: float
     content_height: float
+    #: Precomputed tuple of every page's top offset (keeps hit-testing O(log n)
+    #: on documents with thousands of pages).
+    tops: tuple[float, ...] = ()
 
     # -- basic lookups -------------------------------------------------
     def __len__(self) -> int:
@@ -167,7 +170,7 @@ class DocLayout:
 
     @property
     def page_tops(self) -> tuple[float, ...]:
-        return tuple(p.y for p in self.pages)
+        return self.tops if self.tops else tuple(p.y for p in self.pages)
 
     def page(self, index: int) -> PageBox:
         return self.pages[clamp_int(index, 0, len(self.pages) - 1)]
@@ -340,6 +343,7 @@ def build_layout(
         viewport_height=viewport_height,
         content_width=content_width,
         content_height=content_height,
+        tops=tuple(box.y for box in boxes),
     )
 
 

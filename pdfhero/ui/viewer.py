@@ -2,15 +2,22 @@
 
 Structure::
 
-    ListView (horizontal)            <- pans when zoomed wider than the window
+    ListView (horizontal)                  <- pans when zoomed wider than the window
       └─ ListView (vertical, width=content_width)
-           ├─ page slot 0  (height = page height + gap)
-           ├─ page slot 1
-           └─ ...
+           └─ Stack (width=content_width, height=content_height)
+                ├─ slot 0   (Container positioned at page x/y, reused)
+                ├─ slot 1
+                └─ ...
 
-Only pages intersecting the viewport (plus overscan) are rendered.  Each slot
-is a fixed-size "paper" container holding a background layer (placeholder or
-``ft.Image`` with PNG bytes) and absolutely positioned link hotspots.
+The inner list has exactly **one** child — a Stack as tall as the whole
+document — so its scroll extent is known up front and scrolling to any page
+is instantaneous regardless of page count.  Only a small fixed pool of page
+slots exists: pages currently on screen (plus a little overscan) are bound to
+slots; when they scroll out their slots are recycled for newly visible pages.
+
+That keeps Flet's widget count constant (O(visible pages)) instead of O(total
+pages), which is what makes 5,000-page documents open and jump as quickly as
+10-page ones.
 """
 
 from __future__ import annotations
@@ -21,11 +28,15 @@ from typing import TYPE_CHECKING, Optional
 import flet as ft
 
 from ..core.document import PageLink
-from ..core.layout import DocLayout, PageBox
+from ..core.layout import DocLayout
 from .theme import Palette, hex_rgba
 
 if TYPE_CHECKING:  # pragma: no cover
     from .app import PDFHeroApp
+
+#: Slots created up front; the pool grows automatically if a viewport ever
+#: shows more pages than this (for example at minimum zoom on a tall window).
+POOL_INITIAL = 10
 
 
 def tone_paper_color(tone: str, p: Palette) -> str:
@@ -39,15 +50,16 @@ def tone_paper_color(tone: str, p: Palette) -> str:
 
 @dataclass
 class PageSlot:
-    """One page's widgets inside the vertical list."""
+    """A reusable page widget currently bound to one page (or parked)."""
 
-    index: int
-    box: PageBox
-    slot: ft.Container
+    container: ft.Container
     paper: ft.Stack
     bg: ft.Container
+    page: Optional[int] = None
     displayed_key: Optional[tuple] = None
     links_loaded: bool = False
+    width: float = 0.0
+    height: float = 0.0
     link_controls: list[ft.Control] = field(default_factory=list)
 
 
@@ -63,16 +75,30 @@ class ViewerPanel:
         self.zoom: float = self.layout.zoom
         self.rotation: int = self.layout.rotation
         self.tone: str = app.tone
-        self.slots: list[PageSlot] = [self._make_slot(box) for box in self.layout.pages]
+
+        self.assigned: dict[int, PageSlot] = {}
+        self._free: list[PageSlot] = []
+        self.pool: list[PageSlot] = []
+
+        self.stack = ft.Stack(
+            width=self.layout.content_width,
+            height=self.layout.content_height,
+            controls=[],
+            alignment=ft.Alignment.TOP_LEFT,
+        )
+        for _ in range(POOL_INITIAL):
+            slot = self._make_slot()
+            self._free.append(slot)
+            self.stack.controls.append(slot.container)
 
         self.inner = ft.ListView(
-            controls=[slot.slot for slot in self.slots],
+            controls=[self.stack],
             width=self.layout.content_width,
             spacing=0,
             padding=0,
             on_scroll=self._handle_vscroll,
             scroll_interval=40,
-            build_controls_on_demand=True,
+            build_controls_on_demand=False,
         )
         self.outer = ft.ListView(
             controls=[self.inner],
@@ -87,41 +113,23 @@ class ViewerPanel:
             build_controls_on_demand=False,
         )
 
-    # ------------------------------------------------------------------ construction
-    def _make_slot(self, box: PageBox) -> PageSlot:
+    # ------------------------------------------------------------------ slot pool
+    def _make_slot(self) -> PageSlot:
         p = self.p
-        paper_color = tone_paper_color(self.tone, p)
-        placeholder = ft.Container(
-            width=box.width,
-            height=box.height,
-            bgcolor=paper_color,
-            alignment=ft.Alignment.CENTER,
-            content=ft.Column(
-                controls=[
-                    ft.Icon(ft.Icons.DESCRIPTION_OUTLINED, size=30, color=hex_rgba(p.text_muted, 0.55)),
-                    ft.Text(str(box.index + 1), size=12, color=hex_rgba(p.text_muted, 0.8), weight=ft.FontWeight.W_600),
-                ],
-                spacing=6,
-                tight=True,
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-        )
-        bg = ft.Container(width=box.width, height=box.height, content=placeholder, alignment=ft.Alignment.CENTER)
-        paper_stack = ft.Stack(
-            controls=[bg],
-            width=box.width,
-            height=box.height,
-            alignment=ft.Alignment.TOP_LEFT,
-        )
-        paper = ft.Container(
-            width=box.width,
-            height=box.height,
-            bgcolor=paper_color,
+        bg = ft.Container(width=10, height=10, alignment=ft.Alignment.CENTER)
+        paper = ft.Stack(controls=[bg], width=10, height=10, alignment=ft.Alignment.TOP_LEFT)
+        container = ft.Container(
+            left=0,
+            top=0,
+            width=10,
+            height=10,
+            visible=False,
+            bgcolor=tone_paper_color(self.tone, p),
             border_radius=3,
             clip_behavior=ft.ClipBehavior.HARD_EDGE,
             on_click=self._handle_paper_click,
             ink=False,
-            content=paper_stack,
+            content=paper,
             shadow=[
                 ft.BoxShadow(
                     blur_radius=22,
@@ -135,14 +143,98 @@ class ViewerPanel:
                 ),
             ],
         )
-        slot = ft.Container(
-            width=self.layout.content_width,
-            height=box.height + self.layout.spacing,
-            padding=ft.Padding.only(left=box.x, top=0, right=0, bottom=self.layout.spacing),
-            alignment=ft.Alignment.TOP_LEFT,
-            content=paper,
+        slot = PageSlot(container=container, paper=paper, bg=bg)
+        self.pool.append(slot)
+        return slot
+
+    def _placeholder(self, page: int, width: float, height: float, paper_color: str) -> ft.Control:
+        p = self.p
+        return ft.Container(
+            width=width,
+            height=height,
+            bgcolor=paper_color,
+            alignment=ft.Alignment.CENTER,
+            content=ft.Column(
+                controls=[
+                    ft.Icon(ft.Icons.DESCRIPTION_OUTLINED, size=30, color=hex_rgba(p.text_muted, 0.55)),
+                    ft.Text(str(page + 1), size=12, color=hex_rgba(p.text_muted, 0.8), weight=ft.FontWeight.W_600),
+                ],
+                spacing=6,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
         )
-        return PageSlot(index=box.index, box=box, slot=slot, paper=paper_stack, bg=bg)
+
+    def _bind(self, slot: PageSlot, page: int) -> None:
+        box = self.layout.pages[page]
+        paper_color = tone_paper_color(self.tone, self.p)
+        slot.page = page
+        slot.width = box.width
+        slot.height = box.height
+        slot.displayed_key = None
+        slot.links_loaded = False
+        slot.link_controls = []
+
+        container = slot.container
+        container.left = box.x
+        container.top = box.y
+        container.width = box.width
+        container.height = box.height
+        container.bgcolor = paper_color
+        container.visible = True
+
+        slot.paper.width = box.width
+        slot.paper.height = box.height
+        slot.paper.controls = [slot.bg]
+
+        slot.bg.width = box.width
+        slot.bg.height = box.height
+        slot.bg.content = self._placeholder(page, box.width, box.height, paper_color)
+        self.assigned[page] = slot
+
+    def _unbind(self, slot: PageSlot) -> None:
+        slot.page = None
+        slot.displayed_key = None
+        slot.links_loaded = False
+        slot.link_controls = []
+        slot.container.visible = False
+        slot.container.left = 0
+        slot.container.top = 0
+        slot.bg.content = None
+        slot.paper.controls = [slot.bg]
+
+    def sync_pages(self, pages: list[int]) -> None:
+        """Bind slots to ``pages`` and recycle slots of pages no longer needed.
+
+        Called on every scroll notification and after layout rebuilds; it is a
+        no-op (no Flet update) when the visible set has not changed.
+        """
+        if self.gen != self.app.render_gen:
+            return
+        desired = set(pages)
+        changed = False
+        for page in list(self.assigned.keys()):
+            if page not in desired:
+                slot = self.assigned.pop(page)
+                self._unbind(slot)
+                self._free.append(slot)
+                changed = True
+        for page in pages:
+            if page in self.assigned:
+                continue
+            slot = self._free.pop() if self._free else self._new_pooled_slot()
+            self._bind(slot, page)
+            changed = True
+        if changed:
+            try:
+                self.stack.update()
+            except Exception:
+                pass
+
+    def _new_pooled_slot(self) -> PageSlot:
+        slot = self._make_slot()
+        self.stack.controls.append(slot.container)
+        return slot
 
     # ------------------------------------------------------------------ events
     def _handle_paper_click(self, e) -> None:
@@ -167,14 +259,16 @@ class ViewerPanel:
     # ------------------------------------------------------------------ content updates
     def apply_image(self, page: int, key: tuple, png: bytes, *, exact: bool) -> bool:
         """Show ``png`` on ``page``; returns ``True`` if the widget was updated."""
-        if not (0 <= page < len(self.slots)):
-            return False
         if self.gen != self.app.render_gen:
             return False
-        slot = self.slots[page]
+        slot = self.assigned.get(page)
+        if slot is None:
+            # The page scrolled out of the window before its render finished;
+            # the bitmap is cached and will be shown when it comes back.
+            return False
         if slot.displayed_key == key:
             return False
-        box = slot.box
+        box = self.layout.pages[page]
         slot.bg.content = ft.Image(
             src=png,
             width=box.width,
@@ -188,27 +282,15 @@ class ViewerPanel:
         try:
             slot.bg.update()
         except Exception:
-            # The slot may be unmounted (scrolled far away); the content is
-            # stored on the Python control and will be sent when it remounts.
             pass
         return True
 
-    def reset_to_placeholder(self, page: int) -> None:
-        """Drop a displayed bitmap (used when highlights are cleared)."""
-        if not (0 <= page < len(self.slots)) or self.gen != self.app.render_gen:
-            return
-        slot = self.slots[page]
-        if slot.displayed_key is None:
-            return
-        # Rebuild the placeholder lazily via a fresh copy from the app.
-        slot.displayed_key = None
-
     def set_links(self, page: int, links: tuple[PageLink, ...]) -> None:
-        """Attach clickable hotspots for ``page`` (called once per slot)."""
-        if not (0 <= page < len(self.slots)):
+        """Attach clickable hotspots to the slot currently bound to ``page``."""
+        if self.gen != self.app.render_gen:
             return
-        slot = self.slots[page]
-        if slot.links_loaded:
+        slot = self.assigned.get(page)
+        if slot is None or slot.links_loaded:
             return
         slot.links_loaded = True
         if not links:

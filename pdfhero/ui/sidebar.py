@@ -52,13 +52,15 @@ class SearchState:
 
 
 @dataclass
-class ThumbItem:
-    page: int
-    width: float
-    height: float
+class ThumbSlot:
+    """A reusable thumbnail row currently bound to one page (or parked)."""
+
     item: ft.Container
     img_box: ft.Container
     label: ft.Text
+    page: Optional[int] = None
+    width: float = 0.0
+    height: float = 0.0
     displayed_key: Optional[tuple] = None
 
 
@@ -72,7 +74,10 @@ class SidebarPanel:
         self.gen = app.render_gen
         self.thumb_scroll_y = 0.0
         self.thumb_view_h = 600.0
-        self.thumb_items: dict[int, ThumbItem] = {}
+        self.thumb_stack: Optional[ft.Stack] = None
+        self.thumb_assigned: dict[int, ThumbSlot] = {}
+        self._thumb_free: list[ThumbSlot] = []
+        self._thumb_pool: list[ThumbSlot] = []
         self.thumb_list: Optional[ft.ListView] = None
         self.outline_rows: list[tuple[OutlineItem, ft.Container, ft.Text]] = []
         self.outline_active: int = -1
@@ -194,6 +199,7 @@ class SidebarPanel:
             self.app.set_input_focus(False)
         self._refresh_tab_buttons()
         self.thumb_list = None
+        self.thumb_stack = None
         self.search_field = None
         self.outline_rows = []
         if tab == "pages":
@@ -220,58 +226,29 @@ class SidebarPanel:
         return max(24.0, dw * scale), max(24.0, dh * scale)
 
     def _build_pages(self) -> ft.Control:
-        p = self.p
         session = self.app.session
         assert session is not None
-        self.thumb_items = {}
+        self.thumb_assigned = {}
+        self._thumb_free = []
+        self._thumb_pool = []
         self.thumb_scroll_y = 0.0
-        selected = self.app.current_page
-        paper = tone_paper_color(self.app.tone, p)
-        controls: list[ft.Control] = []
-        for page in range(session.page_count):
-            tw, th = self._thumb_geometry(page)
-            img_box = ft.Container(
-                width=tw,
-                height=th,
-                bgcolor=paper,
-                border_radius=3,
-                clip_behavior=ft.ClipBehavior.HARD_EDGE,
-                alignment=ft.Alignment.CENTER,
-                border=ft.Border.all(2, p.primary) if page == selected else None,
-                shadow=[
-                    ft.BoxShadow(
-                        blur_radius=10,
-                        offset=ft.Offset(0, 3),
-                        color=hex_rgba(p.page_shadow, 0.16 if not p.dark else 0.45),
-                    )
-                ],
-            )
-            label = ft.Text(
-                str(page + 1),
-                size=12,
-                color=p.primary if page == selected else p.text_secondary,
-                weight=ft.FontWeight.W_700 if page == selected else ft.FontWeight.W_500,
-            )
-            item = ft.Container(
-                height=THUMB_ITEM_H,
-                padding=ft.Padding.only(top=8),
-                alignment=ft.Alignment.TOP_CENTER,
-                border_radius=RADIUS_MD,
-                bgcolor=p.primary_soft if page == selected else "#00000000",
-                margin=ft.Padding.symmetric(horizontal=10),
-                on_click=lambda e, idx=page: self.app.on_thumb_clicked(idx),
-                content=ft.Column(controls=[img_box, label], spacing=6, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-            )
-            self.thumb_items[page] = ThumbItem(page=page, width=tw, height=th, item=item, img_box=img_box, label=label)
-            controls.append(item)
+        # One Stack as tall as every thumbnail row, holding only a small pool of
+        # recycled row widgets.  This keeps the Pages tab O(visible pages) in
+        # Flet controls even for documents with thousands of pages.
+        self.thumb_stack = ft.Stack(
+            width=SIDEBAR_W - 1,
+            height=session.page_count * THUMB_ITEM_H + 16,
+            controls=[],
+            alignment=ft.Alignment.TOP_LEFT,
+        )
         self.thumb_list = ft.ListView(
-            controls=controls,
+            controls=[self.thumb_stack],
             expand=True,
             spacing=0,
-            padding=ft.Padding.only(top=2, bottom=14),
+            padding=0,
             on_scroll=self._on_thumb_scroll,
             scroll_interval=50,
-            build_controls_on_demand=True,
+            build_controls_on_demand=False,
         )
         return ft.Column(
             controls=[
@@ -281,6 +258,103 @@ class SidebarPanel:
             spacing=0,
             expand=True,
         )
+
+    def _make_thumb_slot(self) -> ThumbSlot:
+        p = self.p
+        img_box = ft.Container(
+            width=10,
+            height=10,
+            border_radius=3,
+            clip_behavior=ft.ClipBehavior.HARD_EDGE,
+            alignment=ft.Alignment.CENTER,
+            shadow=[
+                ft.BoxShadow(
+                    blur_radius=10,
+                    offset=ft.Offset(0, 3),
+                    color=hex_rgba(p.page_shadow, 0.16 if not p.dark else 0.45),
+                )
+            ],
+        )
+        label = ft.Text("", size=12, weight=ft.FontWeight.W_500)
+        item = ft.Container(
+            left=10,
+            top=0,
+            width=SIDEBAR_W - 20,
+            height=THUMB_ITEM_H,
+            visible=False,
+            padding=ft.Padding.only(top=8),
+            alignment=ft.Alignment.TOP_CENTER,
+            border_radius=RADIUS_MD,
+            bgcolor="#00000000",
+            content=ft.Column(
+                controls=[img_box, label],
+                spacing=6,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+        slot = ThumbSlot(item=item, img_box=img_box, label=label)
+        item.on_click = lambda e, s=slot: self._thumb_clicked(s)
+        self._thumb_pool.append(slot)
+        return slot
+
+    def _thumb_clicked(self, slot: ThumbSlot) -> None:
+        if slot.page is not None:
+            self.app.page.run_task(self.app.on_thumb_clicked, slot.page)
+
+    def _bind_thumb(self, slot: ThumbSlot, page: int) -> None:
+        p = self.p
+        tw, th = self._thumb_geometry(page)
+        selected = page == self.app.current_page
+        paper = tone_paper_color(self.app.tone, p)
+        slot.page = page
+        slot.width = tw
+        slot.height = th
+        slot.displayed_key = None
+        slot.item.top = page * THUMB_ITEM_H + 2
+        slot.item.bgcolor = p.primary_soft if selected else "#00000000"
+        slot.item.visible = True
+        slot.img_box.width = tw
+        slot.img_box.height = th
+        slot.img_box.bgcolor = paper
+        slot.img_box.border = ft.Border.all(2, p.primary) if selected else None
+        slot.img_box.content = ft.Icon(ft.Icons.DESCRIPTION_OUTLINED, size=22, color=hex_rgba(p.text_muted, 0.45))
+        slot.label.value = str(page + 1)
+        slot.label.color = p.primary if selected else p.text_secondary
+        slot.label.weight = ft.FontWeight.W_700 if selected else ft.FontWeight.W_500
+        self.thumb_assigned[page] = slot
+
+    def _unbind_thumb(self, slot: ThumbSlot) -> None:
+        slot.page = None
+        slot.displayed_key = None
+        slot.item.visible = False
+        slot.img_box.content = None
+
+    def sync_thumb_pages(self, pages: list[int]) -> None:
+        """Bind thumbnail slots to ``pages`` and recycle the rest (no-op if unchanged)."""
+        if self.tab != "pages" or self.thumb_stack is None:
+            return
+        desired = set(pages)
+        changed = False
+        for page in list(self.thumb_assigned.keys()):
+            if page not in desired:
+                slot = self.thumb_assigned.pop(page)
+                self._unbind_thumb(slot)
+                self._thumb_free.append(slot)
+                changed = True
+        for page in pages:
+            if page in self.thumb_assigned:
+                continue
+            slot = self._thumb_free.pop() if self._thumb_free else self._make_thumb_slot()
+            if slot.item not in self.thumb_stack.controls:
+                self.thumb_stack.controls.append(slot.item)
+            self._bind_thumb(slot, page)
+            changed = True
+        if changed:
+            try:
+                self.thumb_stack.update()
+            except Exception:
+                pass
 
     def _on_thumb_scroll(self, e: ft.OnScrollEvent) -> None:
         self.thumb_scroll_y = float(e.pixels)
@@ -297,25 +371,23 @@ class SidebarPanel:
         return list(range(first, last + 1))
 
     def apply_thumb(self, page: int, key: tuple, png: bytes) -> bool:
-        """Display a rendered thumbnail if the Pages tab is showing."""
+        """Display a rendered thumbnail if its page is currently bound to a slot."""
         if self.tab != "pages":
             return False
-        item = self.thumb_items.get(page)
-        if item is None:
+        slot = self.thumb_assigned.get(page)
+        if slot is None or slot.displayed_key == key:
             return False
-        if item.displayed_key == key:
-            return False
-        item.img_box.content = ft.Image(
+        slot.img_box.content = ft.Image(
             src=png,
-            width=item.width,
-            height=item.height,
+            width=slot.width,
+            height=slot.height,
             fit=ft.BoxFit.FILL,
             gapless_playback=True,
             filter_quality=ft.FilterQuality.HIGH,
         )
-        item.displayed_key = key
+        slot.displayed_key = key
         try:
-            item.img_box.update()
+            slot.img_box.update()
         except Exception:
             pass
         return True
@@ -326,7 +398,7 @@ class SidebarPanel:
     def _scroll_thumb_list_to(self, page: int) -> None:
         if self.thumb_list is None or self.tab != "pages":
             return
-        top = page * THUMB_ITEM_H
+        top = page * THUMB_ITEM_H + 2
         height = self.thumb_view_h
         if top < self.thumb_scroll_y + 4 or top + THUMB_ITEM_H > self.thumb_scroll_y + height - 4:
             target = max(0.0, top - 60.0)
@@ -805,15 +877,15 @@ class SidebarPanel:
         p = self.p
         if self.tab == "pages":
             for page, selected in ((old_page, False), (new_page, True)):
-                item = self.thumb_items.get(page)
-                if item is None:
+                slot = self.thumb_assigned.get(page)
+                if slot is None:
                     continue
-                item.item.bgcolor = p.primary_soft if selected else "#00000000"
-                item.img_box.border = ft.Border.all(2, p.primary) if selected else None
-                item.label.color = p.primary if selected else p.text_secondary
-                item.label.weight = ft.FontWeight.W_700 if selected else ft.FontWeight.W_500
+                slot.item.bgcolor = p.primary_soft if selected else "#00000000"
+                slot.img_box.border = ft.Border.all(2, p.primary) if selected else None
+                slot.label.color = p.primary if selected else p.text_secondary
+                slot.label.weight = ft.FontWeight.W_700 if selected else ft.FontWeight.W_500
                 try:
-                    item.item.update()
+                    slot.item.update()
                 except Exception:
                     pass
             self._scroll_thumb_list_to(new_page)
