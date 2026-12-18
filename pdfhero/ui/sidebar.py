@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional
 
@@ -250,6 +251,11 @@ class SidebarPanel:
             scroll_interval=50,
             build_controls_on_demand=False,
         )
+        # When the Pages tab is (re)built for a document that is not at the top
+        # (a newly activated tab, a theme or zoom change), start the thumbnail
+        # strip around the current page instead of at page 1.
+        if self.app.current_page >= 2:
+            self.app.page.run_task(self._scroll_thumbs_initially, self.thumb_list, self.app.current_page)
         return ft.Column(
             controls=[
                 self._title_row("Pages", session.page_count),
@@ -258,6 +264,14 @@ class SidebarPanel:
             spacing=0,
             expand=True,
         )
+
+    @staticmethod
+    async def _scroll_thumbs_initially(control: ft.ListView, page: int) -> None:
+        await asyncio.sleep(0.08)
+        try:
+            await control.scroll_to(offset=max(0.0, page * THUMB_ITEM_H - 60.0), duration=0)
+        except Exception:
+            pass
 
     def _make_thumb_slot(self) -> ThumbSlot:
         p = self.p

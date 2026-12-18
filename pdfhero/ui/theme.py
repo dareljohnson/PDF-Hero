@@ -8,6 +8,7 @@ import flet as ft
 
 # --------------------------------------------------------------------------- metrics
 HEADER_H = 56
+TABBAR_H = 42
 TOOLBAR_H = 48
 STATUSBAR_H = 36
 SIDEBAR_W = 304

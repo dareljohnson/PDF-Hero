@@ -11,10 +11,12 @@ from ..core.layout import ZOOM_PRESETS
 from .theme import (
     HEADER_H,
     STATUSBAR_H,
+    TABBAR_H,
     TOOLBAR_H,
     Palette,
     hex_rgba,
 )
+from .tabs import tab_labels
 from .widgets import brand_logo, ghost_button, icon_btn, menu_button, menu_item, v_divider
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -70,7 +72,7 @@ def build_header(app: "PDFHeroApp") -> ft.Control:
             bgcolor=p.primary_soft,
             height=34,
             padding_h=12,
-            tooltip="Open another PDF (Ctrl+O)",
+            tooltip="Open another PDF in a new tab (Ctrl+O)",
         ),
         ft.Container(width=10),
         ft.Container(
@@ -104,7 +106,8 @@ def build_header(app: "PDFHeroApp") -> ft.Control:
         menu_button(
             p,
             [
-                menu_item(p, "Open file…", app.pick_file, icon=ft.Icons.FOLDER_OPEN_OUTLINED, shortcut="Ctrl+O"),
+                menu_item(p, "Open in new tab…", app.pick_file, icon=ft.Icons.FOLDER_OPEN_OUTLINED, shortcut="Ctrl+O"),
+                menu_item(p, "Close tab", app.close_document, icon=ft.Icons.CLOSE_ROUNDED, shortcut="Ctrl+W"),
                 menu_item(p, "Set as default PDF viewer", app.make_default_viewer, icon=ft.Icons.STAR_ROUNDED),
                 menu_item(
                     p,
@@ -125,7 +128,6 @@ def build_header(app: "PDFHeroApp") -> ft.Control:
                 menu_item(p, "Presentation mode", app.enter_focus_mode, icon=ft.Icons.SLIDESHOW_ROUNDED, shortcut="F11"),
                 menu_item(p, "Help & Guide", app.show_help, icon=ft.Icons.HELP_OUTLINE_ROUNDED, shortcut="F1"),
                 menu_item(p, "About PDFHero", app.show_about, icon=ft.Icons.AUTO_AWESOME_ROUNDED),
-                menu_item(p, "Close document", app.close_document, icon=ft.Icons.CLOSE_ROUNDED),
             ],
             icon=ft.Icons.MORE_VERT_ROUNDED,
             tooltip="More options",
@@ -464,4 +466,85 @@ def build_focus_bar(app: "PDFHeroApp") -> ft.Control:
         bottom=26,
         alignment=ft.Alignment.CENTER,
         content=ft.Row(alignment=ft.MainAxisAlignment.CENTER, controls=[pill]),
+    )
+
+# --------------------------------------------------------------------------- tab bar
+def build_tab_bar(app: "PDFHeroApp") -> ft.Control:
+    """Document tab strip: one pill per open PDF plus a new-tab button."""
+    p = app.palette
+    tab_controls: list[ft.Control] = []
+    labels = tab_labels(app.tabs)
+    for tab, title in zip(app.tabs, labels):
+        active = tab is app.active
+        close_btn = icon_btn(
+            p,
+            ft.Icons.CLOSE_ROUNDED,
+            lambda e, t=tab: app.page.run_task(app.close_tab, t),
+            tooltip="Close tab (Ctrl+W)",
+            icon_size=14,
+            width=24,
+            height=24,
+            radius=7,
+            color=p.text_secondary if active else p.text_muted,
+        )
+        tab_controls.append(
+            ft.Container(
+                height=32,
+                padding=ft.Padding.only(left=10, right=3),
+                border_radius=10,
+                bgcolor=p.surface if active else "#00000000",
+                border=ft.Border.all(1, p.border) if active else None,
+                shadow=[
+                    ft.BoxShadow(
+                        blur_radius=8,
+                        offset=ft.Offset(0, 2),
+                        color=hex_rgba(p.page_shadow, 0.10 if not p.dark else 0.35),
+                    )
+                ] if active else None,
+                on_click=lambda e, t=tab: app.page.run_task(app.activate_tab, t),
+                tooltip=f"{tab.filename}\n{tab.session.path}",
+                content=ft.Row(
+                    controls=[
+                        ft.Icon(ft.Icons.PICTURE_AS_PDF_ROUNDED, size=16, color=p.primary if active else p.text_muted),
+                        ft.Text(
+                            title,
+                            size=12.5,
+                            weight=ft.FontWeight.W_600 if active else ft.FontWeight.W_500,
+                            color=p.text if active else p.text_secondary,
+                            no_wrap=True,
+                        ),
+                        close_btn,
+                    ],
+                    spacing=5,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+        )
+    new_tab_btn = icon_btn(
+        p,
+        ft.Icons.ADD_ROUNDED,
+        lambda e: app.pick_file(),
+        tooltip="Open a PDF in a new tab (Ctrl+T)",
+        icon_size=18,
+        width=30,
+        height=30,
+        radius=9,
+    )
+    tab_row = ft.Row(
+        controls=tab_controls,
+        spacing=4,
+        scroll=ft.ScrollMode.AUTO,
+        on_scroll=app.on_tab_strip_scroll,
+        scroll_interval=40,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    )
+    app._tab_strip = tab_row
+    strip = ft.Container(expand=True, content=tab_row)
+    return ft.Container(
+        height=TABBAR_H,
+        bgcolor=p.bg,
+        border=ft.Border.only(bottom=ft.BorderSide(1, p.border)),
+        padding=ft.Padding.only(left=10, right=10, top=5, bottom=5),
+        content=ft.Row(controls=[strip, new_tab_btn], spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER),
     )

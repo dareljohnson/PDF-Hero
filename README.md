@@ -9,20 +9,26 @@
 
 ---
 
-PDFHero is an offline desktop PDF reader with crisp vector rendering, instant full-text search, page thumbnails,
-document outlines, personal bookmarks, reading tones (paper, sepia, night), presentation mode and a calm,
-modern interface in light and dark themes. Your documents never leave your computer.
+PDFHero is an offline desktop PDF reader with crisp vector rendering, instant full-text search, **multi-document tabs**,
+page thumbnails, document outlines, personal bookmarks, reading tones (paper, sepia, night), presentation mode and a
+calm, modern interface in light and dark themes. Your documents never leave your computer.
 
 ![PDFHero reading the sample document in light mode](docs/screenshots/main-light.png)
 
 | Search with live highlights | Outline + night reading tone |
 | --- | --- |
 | ![Search tab with highlighted matches](docs/screenshots/search-light.png) | ![Dark theme, night page tone and outline sidebar](docs/screenshots/outline-night.png) |
-| **Presentation mode** | **Welcome screen with recents** |
-| ![Distraction-free presentation mode](docs/screenshots/presentation.png) | ![Welcome screen with recent files and resume progress](docs/screenshots/welcome-recents.png) |
+| **Tabs — several PDFs in one window** | **Presentation mode** |
+| ![Two PDFs open in tabs with search highlights](docs/screenshots/tabs-search-light.png) | ![Distraction-free presentation mode](docs/screenshots/presentation.png) |
+
+![Welcome screen with recent files and resume progress](docs/screenshots/welcome-recents.png)
 
 ## Highlights
 
+- **Tabs** — open as many PDFs as you like in one window. Each tab keeps its own zoom, fit mode, rotation, scroll
+  position, search results and highlights. Open with `Ctrl+O` or the **+** button in the tab strip, switch with a click
+  or `Ctrl+Tab`, close with `Ctrl+W`; opening an already-open file brings its tab to the front. Closing the last tab
+  returns to the welcome screen.
 - **Fast, lazy rendering** — pages are rasterised with MuPDF only as they scroll into view, cached in a bounded
   LRU and drawn at native device resolution for razor-sharp text. Zooming re-renders from vectors and shows a
   stretched preview immediately while the crisp bitmap arrives.
@@ -59,10 +65,10 @@ Pre-built installers are attached to [GitHub Releases](https://github.com/darelj
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| **Windows 11 (x64)** | `PDFHero-1.0.1-windows-x64-setup.exe` | Per-user install, Start Menu / optional desktop shortcut, registers PDFHero under *Default apps* and *Open with*. |
-| **Linux (x64)** | `PDFHero-1.0.1-linux-x64.deb` | For Ubuntu 22.04+, Debian 12+, Linux Mint 21+ and derivatives. Installs `/usr/bin/pdfhero`, desktop entry and icon. |
-| **Linux (x64)** | `PDFHero-1.0.1-linux-x64.AppImage` | Portable; `chmod +x` and run. No installation required. |
-| **macOS (Intel, x64)** | `PDFHero-1.0.1-macos-x64.dmg` | Drag **PDFHero** into *Applications*. |
+| **Windows 11 (x64)** | `PDFHero-1.1.0-windows-x64-setup.exe` | Per-user install, Start Menu / optional desktop shortcut, registers PDFHero under *Default apps* and *Open with*. |
+| **Linux (x64)** | `PDFHero-1.1.0-linux-x64.deb` | For Ubuntu 22.04+, Debian 12+, Linux Mint 21+ and derivatives. Installs `/usr/bin/pdfhero`, desktop entry and icon. |
+| **Linux (x64)** | `PDFHero-1.1.0-linux-x64.AppImage` | Portable; `chmod +x` and run. No installation required. |
+| **macOS (Intel, x64)** | `PDFHero-1.1.0-macos-x64.dmg` | Drag **PDFHero** into *Applications*. |
 
 > **Notes**
 > - Builds are not code-signed with a paid certificate. On macOS, the first launch of the ad-hoc signed app may
@@ -89,7 +95,10 @@ The same options are described in the in-app **Help & Guide** (`F1`).
 
 | Keys | Action |
 | --- | --- |
-| `Ctrl+O` | Open a PDF |
+| `Ctrl+O` | Open a PDF in a new tab |
+| `Ctrl+T` | New tab (choose a PDF) |
+| `Ctrl+W` | Close the current tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch to the next / previous tab |
 | `Ctrl+F` / `/` | Open Search (autofocus the search box) |
 | `Enter` (in search) | Run the search immediately and return focus to the document |
 | `F3` / `Shift+F3` | Next / previous search match |
@@ -146,6 +155,7 @@ pdfhero/
     platform.py          default-viewer registration for Linux / Windows / macOS
   ui/
     app.py               PDFHeroApp controller: state, render queue, shortcuts, dialogs, focus mode
+    tabs.py              TabState: per-document session, layout, view, search and caches
     viewer.py            virtualised page column: pooled page slots positioned inside a tall Stack
     sidebar.py           Pages / Outline / Saved / Search tabs and thumbnail pipeline
     chrome.py            header, toolbar, status bar, presentation pill
@@ -156,7 +166,7 @@ pdfhero/
 scripts/
   make_icon.py           renders the brand icon into every format
   make_sample_pdf.py     builds docs/PDFHero-Sample.pdf
-tests/                   60 unit tests (no GUI required)
+tests/                   65 unit tests (no GUI required)
 packaging/
   windows/               build_windows.ps1 + Inno Setup installer.iss
   linux/                 build_linux.sh + pdfhero.desktop
@@ -170,6 +180,12 @@ docs/                    PDFHero-Sample.pdf and screenshots
 - **One lock, many callers.** `PdfSession` serialises every PyMuPDF call with an `RLock`, so metadata reads,
   search and rendering can be requested from any thread. Rendering runs on a single background consumer fed by a
   priority queue (visible pages first, then overscan, then thumbnails); stale jobs are dropped by key/token.
+- **Tabs share one controller through the active tab.** Every open PDF is a `TabState` holding its session, layout,
+  zoom/rotation, scroll position, search state and caches; the controller exposes those fields as properties of the
+  active tab, so all document operations work unchanged on whichever tab is in front. Switching tabs swaps the active
+  state and rebuilds the view around the saved scroll position. A background tab's layout is recomputed (anchor
+  preserved) if the window or sidebar changed while it was hidden, in-flight searches finish into the tab that started
+  them, and each tab's unique document token keeps the shared render cache and job queue separated.
 - **Virtualised viewer and thumbnails.** The scroll content is a single Stack as tall as the whole document;
   only a small recycled pool of page slots (and thumbnail rows) is bound to the pages around the viewport. Flet's
   widget count is therefore O(visible pages) rather than O(document pages): opening, navigating, zooming or
@@ -212,7 +228,7 @@ Local notes:
 To publish a release:
 
 ```bash
-git tag v1.0.1 && git push origin v1.0.1
+git tag v1.1.0 && git push origin v1.1.0
 ```
 
 ## License
