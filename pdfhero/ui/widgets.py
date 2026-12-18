@@ -8,7 +8,7 @@ from typing import Callable, Optional
 
 import flet as ft
 
-from .theme import RADIUS_MD, RADIUS_SM, Palette, hex_rgba
+from .theme import RADIUS_MD, Palette, hex_rgba
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
@@ -182,32 +182,46 @@ def menu_item(
     shortcut: Optional[str] = None,
     selected: bool = False,
     danger: bool = False,
-    width: float = 252,
-) -> ft.MenuItemButton:
-    """A menu row with optional leading icon, shortcut hint and selected check."""
+    width: float = 236,
+) -> ft.PopupMenuItem:
+    """A popup menu row with optional icon, shortcut hint and selected check.
+
+    Flet's ``PopupMenuButton`` only accepts ``ft.PopupMenuItem`` entries (the
+    ``MenuItemButton`` control belongs to ``MenuBar``/``SubmenuButton``), so
+    the row content — icon, label, shortcut and check mark — is composed
+    inside :attr:`PopupMenuItem.content`.
+    """
     fg = p.danger if danger else p.text
-    row_items: list[ft.Control] = [ft.Text(label, size=13, color=fg, weight=ft.FontWeight.W_500, no_wrap=True)]
+    row_items: list[ft.Control] = []
+    if icon:
+        row_items.append(
+            ft.Icon(
+                icon,
+                size=18,
+                color=p.danger if danger else (p.primary if selected else p.text_secondary),
+            )
+        )
+        row_items.append(ft.Container(width=2))
+    row_items.append(ft.Text(label, size=13, color=fg, weight=ft.FontWeight.W_500, no_wrap=True))
+    row_items.append(ft.Container(expand=True))
     if shortcut:
-        row_items.append(ft.Container(expand=True))
         row_items.append(ft.Text(shortcut, size=11.5, color=p.text_muted, no_wrap=True))
-    trailing = ft.Icon(ft.Icons.CHECK_ROUNDED, size=17, color=p.primary) if selected else None
-    return ft.MenuItemButton(
-        content=ft.Container(width=width, content=ft.Row(row_items, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)),
-        leading=ft.Icon(icon, size=18, color=(p.danger if danger else (p.primary if selected else p.text_secondary))) if icon else None,
-        trailing=trailing,
-        on_click=on_click,
-        style=ft.ButtonStyle(
-            overlay_color={ft.ControlState.HOVERED: p.surface_alt, ft.ControlState.PRESSED: p.surface_hover},
-            shape=ft.RoundedRectangleBorder(radius=RADIUS_SM + 2),
-            padding=ft.Padding.symmetric(horizontal=10, vertical=0),
+    if selected:
+        row_items.append(ft.Icon(ft.Icons.CHECK_ROUNDED, size=17, color=p.primary))
+    return ft.PopupMenuItem(
+        content=ft.Container(
+            width=width,
+            content=ft.Row(row_items, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ),
         height=38,
+        padding=ft.Padding.symmetric(horizontal=10, vertical=0),
+        on_click=on_click,
     )
 
 
 def menu_button(
     p: Palette,
-    items: list[ft.Control],
+    items: list[ft.PopupMenuItem],
     *,
     icon: Optional[str] = None,
     content: Optional[ft.Control] = None,
