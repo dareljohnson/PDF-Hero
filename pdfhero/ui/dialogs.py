@@ -145,7 +145,10 @@ _SHORTCUT_SECTIONS: list[tuple[str, str, list[tuple[list[str], str]]]] = [
         "KEYBOARD_ROUNDED",
         "Files & tools",
         [
-            (["Ctrl", "O"], "Open a PDF file"),
+            (["Ctrl", "O"], "Open a PDF in a new tab"),
+            (["Ctrl", "T"], "New tab — choose another PDF to open"),
+            (["Ctrl", "W"], "Close the current tab (closing the last tab shows the welcome screen)"),
+            (["Ctrl", "Tab"], "Switch to the next tab  (Ctrl + Shift + Tab: previous tab)"),
             (["Ctrl", "F"], "Find in the document (opens the Search tab)"),
             (["F3"], "Jump to the next search match"),
             (["Shift", "F3"], "Jump to the previous search match"),
@@ -199,13 +202,27 @@ def build_help_dialog(page: ft.Page, p: Palette, on_close: Callable) -> ft.Alert
         _section(p, ft.Icons.FOLDER_OPEN_ROUNDED, "Opening documents"),
         _para(
             p,
-            "Click Open (or press Ctrl+O) to browse for a PDF. You can also double-click any PDF that is associated with PDFHero, "
-            "or pass a file path on the command line (pdfhero my-file.pdf).",
+            "Click Open (or press Ctrl+O) to browse for a PDF; it opens in a new tab. You can also double-click any PDF that is "
+            "associated with PDFHero, or pass a file path on the command line (pdfhero my-file.pdf).",
         ),
         _para(
             p,
             "The welcome screen lists your recent files with reading progress. Click a recent file to pick up on the page where you left off, "
             "or use the × button to remove it. Clear all empties the list. Password-protected PDFs ask for their password before opening.",
+        ),
+        _section(p, ft.Icons.TAB_ROUNDED, "Tabs & multiple documents"),
+        _para(
+            p,
+            "Keep as many PDFs open as you need in one window. Each tab remembers its own zoom, fit mode, rotation, scroll position, "
+            "search and highlights, so switching back and forth picks up exactly where you left off. The toolbar, sidebar and status bar "
+            "always describe the active tab, and the tab strip under the header shows every open document.",
+        ),
+        _para(
+            p,
+            "Open (Ctrl+O) and the + button at the right end of the tab strip add a new tab. Opening a file that is already open simply "
+            "brings its tab to the front instead of duplicating it. Click a tab to switch to it, click its × (or press Ctrl+W) to close it, "
+            "and use Ctrl+Tab / Ctrl+Shift+Tab to cycle through tabs. Closing the last tab returns to the welcome screen, and each file's "
+            "reading position is still remembered in Recent files.",
         ),
         _section(p, ft.Icons.TOUCH_APP_ROUNDED, "Reading & navigating"),
         _para(
@@ -270,7 +287,8 @@ def build_help_dialog(page: ft.Page, p: Palette, on_close: Callable) -> ft.Alert
         _para(
             p,
             "The ⋮ menu holds document tools. Copy page text puts the current page's text on the clipboard. Export page as PNG saves a crisp image "
-            "of the current page. Document properties shows metadata, page size, PDF version, file size and encryption details. Close document returns to the welcome screen.",
+            "of the current page. Document properties shows metadata, page size, PDF version, file size and encryption details. Close tab closes the "
+            "current tab (closing the last one returns to the welcome screen).",
         ),
     ]
 
@@ -301,7 +319,7 @@ def build_help_dialog(page: ft.Page, p: Palette, on_close: Callable) -> ft.Alert
         _para(
             p,
             "PDFHero remembers your theme, page tone, zoom mode, sidebar state, recent files and bookmarks in a small settings file in your user "
-            "configuration folder. Zoom, rotation and tones never change the original PDF. To reload a file that changed on disk, reopen it from Open or Recent files.",
+            "configuration folder. Zoom, rotation and tones never change the original PDF. To reload a file that changed on disk, close its tab and open it again.",
         )
     )
     controls.append(

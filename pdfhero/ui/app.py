@@ -42,10 +42,12 @@ from ..core import platform as platform_integration
 from ..core.settings import Settings, normalize_path
 from . import chrome, dialogs, welcome
 from .sidebar import SearchState, SidebarPanel
+from .tabs import TabState, tab_labels, tab_pill_width
 from .theme import (
     HEADER_H,
     SIDEBAR_W,
     STATUSBAR_H,
+    TABBAR_H,
     TOOLBAR_H,
     LIGHT,
     Palette,
@@ -77,17 +79,14 @@ class PDFHeroApp:
         self.dark: bool = False
         self._closing = False
 
-        # Document state
-        self.session: Optional[PdfSession] = None
-        self.doc_token: int = 0
-        self.doc_title: str = ""
-        self.file_size_text: str = ""
-        self.layout: Optional[DocLayout] = None
-        self.rotation: int = 0
+        # Documents: one TabState per open tab.  The active tab's fields are
+        # exposed as properties (session, layout, zoom, scroll_y, search, ...)
+        # so every document operation naturally acts on the tab in front.
+        self.tabs: list[TabState] = []
+        self.active: Optional[TabState] = None
+        self._doc_seq: int = 0
+        self._empty_search: SearchState = SearchState()
         self.tone: str = self.settings.tone if self.settings.tone in ("paper", "sepia", "night") else "paper"
-        self.zoom_mode: str = self.settings.zoom_mode
-        self.zoom: float = self.settings.zoom
-        self.current_page: int = 0
 
         # View state
         self.sidebar_open: bool = self.settings.sidebar_open
@@ -99,10 +98,7 @@ class PDFHeroApp:
         self.viewport_w: float = 0.0
         self.viewport_h: float = 600.0
         self.dpr: float = 1.0
-        self.scroll_y: float = 0.0
-        self.scroll_x: float = 0.0
         self._last_max_scroll: Optional[float] = None
-        self._pending_scroll_x: Optional[float] = None
 
         # UI references (rebuilt often; always reset in _compose_root)
         self.viewer_panel: Optional[ViewerPanel] = None
@@ -114,6 +110,9 @@ class PDFHeroApp:
         self.next_page_btn: Optional[ft.IconButton] = None
         self.bookmark_btn: Optional[ft.IconButton] = None
         self.focus_label: Optional[ft.Text] = None
+        self._tab_strip: Optional[ft.Row] = None
+        self._tab_strip_scroll: float = 0.0
+        self._tab_strip_view_w: float = 0.0
 
         # Rendering pipeline
         self._queue: asyncio.PriorityQueue = asyncio.PriorityQueue()
@@ -124,13 +123,9 @@ class PDFHeroApp:
         self._wanted_thumbs: set[tuple] = set()
         self._cache: "OrderedDict[tuple, bytes]" = OrderedDict()
         self._cache_bytes: int = 0
-        self._links_cache: dict[int, tuple[PageLink, ...]] = {}
         self._render_loop_task: Optional[asyncio.Task] = None
 
         # Interaction state
-        self.search: SearchState = SearchState()
-        self._search_token: int = 0
-        self._search_pages: dict[int, list[tuple[int, SearchHit]]] = {}
         self._search_debounce_due: Optional[float] = None
         self._search_debounce_runner = None
         self._search_focus_pending: bool = False
@@ -144,8 +139,155 @@ class PDFHeroApp:
         self._opening: bool = False
         self._picker = None
         self._clipboard = None
-        self._text_cache: dict[int, str] = {}
-        self._page_text_for_bookmark: dict[int, str] = {}
+
+    # ------------------------------------------------------------------ active-tab proxies
+    @property
+    def session(self) -> Optional[PdfSession]:
+        return self.active.session if self.active is not None else None
+
+    @session.setter
+    def session(self, value: Optional[PdfSession]) -> None:
+        if self.active is not None and value is not None:
+            self.active.session = value
+
+    @property
+    def doc_token(self) -> int:
+        return self.active.doc_token if self.active is not None else 0
+
+    @property
+    def doc_title(self) -> str:
+        return self.active.title if self.active is not None else ""
+
+    @doc_title.setter
+    def doc_title(self, value: str) -> None:
+        if self.active is not None:
+            self.active.title = value
+
+    @property
+    def file_size_text(self) -> str:
+        return self.active.file_size_text if self.active is not None else ""
+
+    @file_size_text.setter
+    def file_size_text(self, value: str) -> None:
+        if self.active is not None:
+            self.active.file_size_text = value
+
+    @property
+    def layout(self) -> Optional[DocLayout]:
+        return self.active.layout if self.active is not None else None
+
+    @layout.setter
+    def layout(self, value: Optional[DocLayout]) -> None:
+        if self.active is not None:
+            self.active.layout = value
+
+    @property
+    def rotation(self) -> int:
+        return self.active.rotation if self.active is not None else 0
+
+    @rotation.setter
+    def rotation(self, value: int) -> None:
+        if self.active is not None:
+            self.active.rotation = int(value) % 360
+
+    @property
+    def zoom_mode(self) -> str:
+        return self.active.zoom_mode if self.active is not None else "fit_width"
+
+    @zoom_mode.setter
+    def zoom_mode(self, value: str) -> None:
+        if self.active is not None:
+            self.active.zoom_mode = value
+
+    @property
+    def zoom(self) -> float:
+        return self.active.zoom if self.active is not None else 1.0
+
+    @zoom.setter
+    def zoom(self, value: float) -> None:
+        if self.active is not None:
+            self.active.zoom = float(value)
+
+    @property
+    def current_page(self) -> int:
+        return self.active.current_page if self.active is not None else 0
+
+    @current_page.setter
+    def current_page(self, value: int) -> None:
+        if self.active is not None:
+            self.active.current_page = int(value)
+
+    @property
+    def scroll_y(self) -> float:
+        return self.active.scroll_y if self.active is not None else 0.0
+
+    @scroll_y.setter
+    def scroll_y(self, value: float) -> None:
+        if self.active is not None:
+            self.active.scroll_y = float(value)
+
+    @property
+    def scroll_x(self) -> float:
+        return self.active.scroll_x if self.active is not None else 0.0
+
+    @scroll_x.setter
+    def scroll_x(self, value: float) -> None:
+        if self.active is not None:
+            self.active.scroll_x = float(value)
+
+    @property
+    def search(self) -> SearchState:
+        return self.active.search if self.active is not None else self._empty_search
+
+    @search.setter
+    def search(self, value: SearchState) -> None:
+        if self.active is not None:
+            self.active.search = value
+
+    @property
+    def _search_token(self) -> int:
+        return self.active.search.token if self.active is not None else 0
+
+    @_search_token.setter
+    def _search_token(self, value: int) -> None:
+        if self.active is not None:
+            self.active.search.token = int(value)
+
+    @property
+    def _search_pages(self) -> dict[int, list[tuple[int, SearchHit]]]:
+        return self.active.search_pages if self.active is not None else {}
+
+    @_search_pages.setter
+    def _search_pages(self, value: dict[int, list[tuple[int, SearchHit]]]) -> None:
+        if self.active is not None:
+            self.active.search_pages = value
+
+    @property
+    def _links_cache(self) -> dict[int, tuple[PageLink, ...]]:
+        return self.active.links_cache if self.active is not None else {}
+
+    @_links_cache.setter
+    def _links_cache(self, value: dict[int, tuple[PageLink, ...]]) -> None:
+        if self.active is not None:
+            self.active.links_cache = value
+
+    @property
+    def _text_cache(self) -> dict[int, str]:
+        return self.active.text_cache if self.active is not None else {}
+
+    @_text_cache.setter
+    def _text_cache(self, value: dict[int, str]) -> None:
+        if self.active is not None:
+            self.active.text_cache = value
+
+    @property
+    def _page_text_for_bookmark(self) -> dict[int, str]:
+        return self.active.bookmark_text if self.active is not None else {}
+
+    @_page_text_for_bookmark.setter
+    def _page_text_for_bookmark(self, value: dict[int, str]) -> None:
+        if self.active is not None:
+            self.active.bookmark_text = value
 
     # ================================================================== startup
     async def start(self, initial_path: Optional[str] = None) -> None:
@@ -263,7 +405,8 @@ class PDFHeroApp:
         win_w = self.win_w or float(self.page.width or 1280.0)
         win_h = self.win_h or float(self.page.height or 800.0)
         sb = SIDEBAR_W if self.sidebar_open else 0.0
-        return max(200.0, win_w - sb), max(200.0, win_h - HEADER_H - TOOLBAR_H - STATUSBAR_H)
+        chrome_h = HEADER_H + TABBAR_H + TOOLBAR_H + STATUSBAR_H
+        return max(200.0, win_w - sb), max(200.0, win_h - chrome_h)
 
     def on_resize(self, e) -> None:
         try:
@@ -290,6 +433,8 @@ class PDFHeroApp:
         self.bookmark_btn = None
         self.focus_label = None
         self._focus_sink = None
+        self._tab_strip = None
+        self._tab_strip_scroll = 0.0
 
     def _with_focus_sink(self, root: ft.Control) -> ft.Control:
         """Wrap a root control with an off-screen focus sink used to blur inputs."""
@@ -346,6 +491,7 @@ class PDFHeroApp:
             ft.Column(
                 controls=[
                     chrome.build_header(self),
+                    chrome.build_tab_bar(self),
                     chrome.build_toolbar(self),
                     ft.Container(expand=True, content=body),
                     chrome.build_statusbar(self),
@@ -416,6 +562,41 @@ class PDFHeroApp:
                 if not self._closing:
                     logger.debug("Scroll restore failed", exc_info=True)
         self._queue_visible()
+        if self.tabs and not self.focus_mode:
+            self.page.run_task(self._scroll_active_tab_into_view)
+
+    # ------------------------------------------------------------------ tab strip scrolling
+    def on_tab_strip_scroll(self, e: ft.OnScrollEvent) -> None:
+        self._tab_strip_scroll = float(e.pixels)
+        try:
+            self._tab_strip_view_w = float(e.viewport_dimension)
+        except Exception:
+            pass
+
+    async def _scroll_active_tab_into_view(self) -> None:
+        """Scroll the tab strip so the active tab pill is fully visible."""
+        strip = self._tab_strip
+        active = self.active
+        if strip is None or active is None or active not in self.tabs or self.focus_mode:
+            return
+        labels = tab_labels(self.tabs)
+        index = self.tabs.index(active)
+        left = sum(tab_pill_width(label) + 4.0 for label in labels[:index])
+        width = tab_pill_width(labels[index])
+        view_w = self._tab_strip_view_w or max(160.0, (self.win_w or 1200.0) - 64.0)
+        scroll = self._tab_strip_scroll
+        target: Optional[float] = None
+        if left < scroll + 4.0:
+            target = max(0.0, left - 8.0)
+        elif left + width > scroll + view_w - 4.0:
+            target = max(0.0, left + width - view_w + 16.0)
+        if target is None or abs(target - scroll) < 2.0:
+            return
+        try:
+            await asyncio.sleep(0.06)
+            await strip.scroll_to(offset=target, duration=140)
+        except Exception:
+            pass
 
     async def rebuild_keep_position(self) -> None:
         """Rebuild for a visual-only change (e.g. theme) and keep the exact scroll offset."""
@@ -485,8 +666,11 @@ class PDFHeroApp:
             self.zoom_mode = mode
         if zoom is not None:
             self.zoom = clamp(float(zoom), MIN_ZOOM, MAX_ZOOM)
+        rotation_changed = False
         if rotation is not None:
-            self.rotation = int(rotation) % 360
+            new_rotation = int(rotation) % 360
+            rotation_changed = new_rotation != self.rotation
+            self.rotation = new_rotation
         if tone is not None and tone != self.tone:
             self.tone = tone
             self.settings.tone = tone
@@ -502,6 +686,15 @@ class PDFHeroApp:
             await self._rebuild(page_target=(prefer_page_top, None))
         else:
             await self._rebuild(anchor=anchor)
+        if rotation_changed and self.search.query.strip():
+            # Highlight rectangles depend on rotation; refresh the results so
+            # they stay aligned with the rotated page.
+            await self.start_search(
+                self.search.query,
+                self.search.match_case,
+                jump=False,
+                prefer_index=self.search.current if self.search.current >= 0 else 0,
+            )
 
     async def set_fit_mode(self, mode: str, e=None) -> None:
         if self.session is None or mode not in ("fit_width", "fit_page"):
@@ -1148,6 +1341,12 @@ class PDFHeroApp:
                 if is_recent:
                     self._forget_recent(path_str)
                 return
+            existing = self._find_tab_by_path(p)
+            if existing is not None:
+                if existing is not self.active:
+                    await self.activate_tab(existing)
+                self._toast("This PDF is already open — switched to its tab.", info=True, icon=ft.Icons.TAB_ROUNDED)
+                return
             try:
                 session = await asyncio.to_thread(PdfSession, str(p), password)
             except PdfPasswordRequired:
@@ -1292,31 +1491,23 @@ class PDFHeroApp:
 
         self._show_modal(dialog)
 
-    async def _activate_session(self, session: PdfSession, *, start_page: int = 0) -> None:
-        """Make ``session`` the active document and show it."""
-        self._flush_progress()
-        old = self.session
-        self.session = None
-        self._search_token += 1
-        self._search_debounce_due = None
-        self._wanted = set()
-        self._wanted_thumbs = set()
-        self._wanted = set()
-        if old is not None:
+    # ------------------------------------------------------------------ tabs
+    def _find_tab_by_path(self, path: str | Path) -> Optional[TabState]:
+        key = normalize_path(path)
+        for tab in self.tabs:
             try:
-                await asyncio.to_thread(old.close)
+                if normalize_path(str(tab.session.path)) == key:
+                    return tab
             except Exception:
-                pass
+                continue
+        return None
 
-        self.doc_token += 1
-        self.session = session
-        self._text_cache = {}
-        self.layout = None
-        self.rotation = 0
+    async def _activate_session(self, session: PdfSession, *, start_page: int = 0) -> None:
+        """Open ``session`` in a new tab and make that tab active."""
+        self._cancel_pending_search()
+        self._flush_progress()
         self.focus_mode = False
         self._focus_restore = None
-        self.search = SearchState(search_id=self.search.search_id + 1)
-        self._search_pages = {}
         self._search_focus_pending = False
         self._search_field_focused = False
         self._page_field_focused = False
@@ -1324,44 +1515,136 @@ class PDFHeroApp:
         self._reflow_token += 1
         self.dpr = self._get_dpr()
 
+        self._doc_seq += 1
         filename = session.path.name
-        self.doc_title = fmt.display_title(session.metadata.get("title", ""), filename)
-        self.file_size_text = fmt.human_size(session.file_size)
-
+        title = fmt.display_title(session.metadata.get("title", ""), filename)
+        tab = TabState(
+            session=session,
+            doc_token=self._doc_seq,
+            title=title,
+            filename=filename,
+            file_size_text=fmt.human_size(session.file_size),
+        )
+        tab.rotation = 0
+        tab.zoom_mode = self.settings.zoom_mode if self.settings.zoom_mode in ("fit_width", "fit_page", "custom") else "fit_width"
+        tab.zoom = self.settings.zoom if tab.zoom_mode == "custom" else 1.0
+        tab.current_page = clamp_int(start_page, 0, session.page_count - 1)
         self._refresh_window_size()
         self.viewport_w, self.viewport_h = self._normal_viewport()
-        self.zoom_mode = self.settings.zoom_mode if self.settings.zoom_mode in ("fit_width", "fit_page", "custom") else "fit_width"
-        self.zoom = self.settings.zoom if self.zoom_mode == "custom" else 1.0
-        self.current_page = clamp_int(start_page, 0, session.page_count - 1)
-        self.zoom = self._compute_fit_zoom()
-        self._recompute_layout()
+        self.tabs.append(tab)
+        self.active = tab
+        tab.zoom = self._compute_fit_zoom()
+        tab.layout = build_layout(session.display_sizes(0), tab.zoom, tab.rotation, self.viewport_w, self.viewport_h)
+        tab.scroll_y = 0.0
+        tab.scroll_x = 0.0
 
         self.settings.last_dir = str(session.path.parent)
-        self.settings.add_recent(str(session.path), self.doc_title, session.page_count, session.file_size, last_page=self.current_page)
+        self.settings.add_recent(str(session.path), tab.title, session.page_count, session.file_size, last_page=tab.current_page)
         self.settings.save()
 
-        await self._rebuild(page_target=(self.current_page, None))
+        await self._rebuild(page_target=(tab.current_page, None))
         self._schedule_progress_save()
 
-    async def close_document(self, e=None) -> None:
-        if self.session is None:
-            return
-        self._flush_progress()
-        old = self.session
-        self.session = None
-        self._search_token += 1
+    def _reset_transient_after_tab_change(self) -> None:
         self._search_debounce_due = None
-        self._wanted = set()
-        self._wanted_thumbs = set()
-        self.layout = None
-        if self.focus_mode:
+        self._search_focus_pending = False
+        self._search_field_focused = False
+        self._page_field_focused = False
+        self._last_max_scroll = None
+        self._progress_due = None
+        self._reflow_token += 1
+
+    def _prepare_active_layout_for_viewport(self) -> None:
+        """Bring the active tab's fit zoom and layout in line with the viewport.
+
+        A tab that sat in the background while the window was resized (or the
+        sidebar was toggled) still holds the layout from its old viewport;
+        recompute it while keeping the reader's anchor position.
+        """
+        tab = self.active
+        if tab is None:
+            return
+        exp_w, exp_h = self._normal_viewport()
+        layout = tab.layout
+        if layout is None:
+            self.viewport_w, self.viewport_h = exp_w, exp_h
+            tab.zoom = self._compute_fit_zoom()
+            tab.layout = build_layout(tab.session.display_sizes(0), tab.zoom, tab.rotation, exp_w, exp_h)
+            return
+        if abs(layout.viewport_width - exp_w) < 0.75 and abs(layout.viewport_height - exp_h) < 0.75:
+            self.viewport_w, self.viewport_h = layout.viewport_width, layout.viewport_height
+            return
+        anchor = layout.anchor(tab.scroll_y, layout.viewport_height)
+        self.viewport_w, self.viewport_h = exp_w, exp_h
+        if tab.zoom_mode in ("fit_width", "fit_page"):
+            tab.zoom = self._compute_fit_zoom()
+        tab.layout = build_layout(tab.session.display_sizes(0), tab.zoom, tab.rotation, exp_w, exp_h)
+        tab.scroll_y = tab.layout.scroll_for_anchor(anchor[0], anchor[1], exp_h)
+        tab.scroll_x = self._center_x_for_page(tab.current_page)
+
+    async def activate_tab(self, tab: TabState, e=None) -> None:
+        """Switch to ``tab``, restoring its zoom, rotation, scroll and search state."""
+        if tab is self.active or tab not in self.tabs or self.focus_mode:
+            return
+        await self.blur_inputs()
+        self._cancel_pending_search()
+        self._flush_progress()
+        self.active = tab
+        self._reset_transient_after_tab_change()
+        self._prepare_active_layout_for_viewport()
+        await self._rebuild(scroll=tab.scroll_y, scroll_x=tab.scroll_x)
+        self._update_title()
+        self._schedule_progress_save()
+
+    async def activate_relative_tab(self, delta: int) -> None:
+        """Cycle to the next (``delta > 0``) or previous tab."""
+        if self.active is None or len(self.tabs) < 2 or self.focus_mode:
+            return
+        index = self.tabs.index(self.active)
+        await self.activate_tab(self.tabs[(index + delta) % len(self.tabs)])
+
+    async def close_tab(self, tab: Optional[TabState] = None, e=None) -> None:
+        """Close ``tab`` (default: the active tab) and activate a neighbour."""
+        target = tab if isinstance(tab, TabState) else self.active
+        if target is None or target not in self.tabs:
+            return
+        self._cancel_pending_search()
+        was_active = target is self.active
+        try:
+            self.settings.update_recent_page(str(target.session.path), target.current_page)
+            self.settings.save()
+        except Exception:
+            pass
+        if was_active and self.focus_mode:
             self.focus_mode = False
+            self._focus_restore = None
             try:
                 self.page.window.full_screen = False
             except Exception:
                 pass
-        self.page.run_task(self._close_old_session, old)
-        await self._rebuild()
+        index = self.tabs.index(target)
+        self.tabs.remove(target)
+        target.search.token += 1  # cancel any in-flight search on the closed tab
+        self.page.run_task(self._close_old_session, target.session)
+        self._progress_due = None
+        if not self.tabs:
+            self.active = None
+            self._reset_transient_after_tab_change()
+            self._reset_control_refs()
+            await self._rebuild()
+            return
+        if was_active:
+            self.active = self.tabs[min(index, len(self.tabs) - 1)]
+            self._reset_transient_after_tab_change()
+            self._prepare_active_layout_for_viewport()
+            await self._rebuild(scroll=self.scroll_y, scroll_x=self.scroll_x)
+            self._schedule_progress_save()
+        else:
+            await self.rebuild_keep_position()
+
+    async def close_document(self, e=None) -> None:
+        """Menu/keyboard entry point: close the active tab."""
+        await self.close_tab(self.active)
 
     async def _close_old_session(self, session: PdfSession) -> None:
         try:
@@ -1454,11 +1737,14 @@ class PDFHeroApp:
             self.sidebar_panel.refresh_saved()
 
     # ================================================================== search
-    def _rebuild_search_index(self) -> None:
+    def _rebuild_search_index(self, tab: Optional[TabState] = None) -> None:
+        target = tab or self.active
+        if target is None:
+            return
         index: dict[int, list[tuple[int, SearchHit]]] = {}
-        for global_index, hit in enumerate(self.search.hits):
+        for global_index, hit in enumerate(target.search.hits):
             index.setdefault(hit.page, []).append((global_index, hit))
-        self._search_pages = index
+        target.search_pages = index
 
     def on_search_query_changed(self, value: str) -> None:
         value = value or ""
@@ -1510,53 +1796,85 @@ class PDFHeroApp:
             self._cancel_pending_search()
             await self.start_search(self.search.query, self.search.match_case)
 
-    async def start_search(self, query: str, match_case: bool) -> None:
-        if self.session is None:
+    async def start_search(
+        self,
+        query: str,
+        match_case: bool,
+        *,
+        jump: bool = True,
+        prefer_index: Optional[int] = None,
+    ) -> None:
+        """Search the active tab in the background.
+
+        Results are stored on the tab that started the search, so switching
+        tabs while a long search is running never loses or mixes up results.
+        """
+        tab = self.active
+        if tab is None:
             return
-        session = self.session
+        session = tab.session
+        state = tab.search
         query = query or ""
-        self._search_token += 1
-        token = self._search_token
-        self.search.query = query
-        self.search.match_case = match_case
-        self.search.token = token
-        self.search.busy = True
-        self.search.done = False
-        self.search.truncated = False
-        self.search.hits = []
-        self.search.current = -1
-        self.search.search_id += 1
-        self._rebuild_search_index()
+        state.token += 1
+        token = state.token
+        state.query = query
+        state.match_case = match_case
+        state.busy = True
+        state.done = False
+        state.truncated = False
+        state.hits = []
+        state.current = -1
+        state.search_id += 1
+        tab.search_pages = {}
         if self.sidebar_panel is not None:
             self.sidebar_panel.refresh_search()
+        rotation = tab.rotation
         hits = await asyncio.to_thread(
             session.search,
             fmt.squash_whitespace(query),
-            self.rotation,
+            rotation,
             match_case,
-            lambda: token != self._search_token or self.session is not session,
+            lambda: token != state.token or session.closed,
         )
-        if token != self._search_token or self.session is not session:
+        if token != state.token or session.closed:
             return
         truncated = len(hits) > MAX_SEARCH_RESULTS
         if truncated:
             hits = hits[:MAX_SEARCH_RESULTS]
-        self.search.hits = hits
-        self.search.truncated = truncated
-        self.search.busy = False
-        self.search.done = True
-        self.search.current = -1
-        self._rebuild_search_index()
+        state.hits = hits
+        state.truncated = truncated
+        state.busy = False
+        state.done = True
+        state.current = -1
+        index: dict[int, list[tuple[int, SearchHit]]] = {}
+        for global_index, hit in enumerate(hits):
+            index.setdefault(hit.page, []).append((global_index, hit))
+        tab.search_pages = index
+        if self.active is not tab:
+            # The user switched away while searching: keep the finished results
+            # on the tab so they are ready when it returns to the front.
+            if hits:
+                state.current = clamp_int(prefer_index or 0, 0, len(hits) - 1)
+            return
         if not hits:
             if self.sidebar_panel is not None:
                 self.sidebar_panel.refresh_search()
             self._queue_visible()
             return
-        start_index = 0
-        for i, hit in enumerate(hits):
-            if hit.page >= self.current_page:
-                start_index = i
-                break
+        if prefer_index is not None:
+            start_index = clamp_int(prefer_index, 0, len(hits) - 1)
+        else:
+            start_index = 0
+            for i, hit in enumerate(hits):
+                if hit.page >= self.current_page:
+                    start_index = i
+                    break
+        if not jump:
+            state.current = start_index
+            if self.sidebar_panel is not None:
+                self.sidebar_panel.refresh_search()
+            self._queue_visible()
+            return
         await self.select_match(start_index, jump=True, refresh_rows=True)
 
     async def select_match(self, index: int, *, jump: bool = True, refresh_rows: bool = False) -> None:
@@ -1881,6 +2199,14 @@ class PDFHeroApp:
                 await self.set_fit_mode("fit_width")
             elif key == "2":
                 await self.set_fit_mode("fit_page")
+            elif lower == "t":
+                if not self.focus_mode:
+                    await self.pick_file()
+            elif lower == "w":
+                if not self.focus_mode:
+                    await self.close_tab()
+            elif lower == "tab":
+                await self.activate_relative_tab(-1 if shift else 1)
             return
         if key == "F3":
             if shift:
@@ -1960,7 +2286,13 @@ class PDFHeroApp:
     def on_close(self, e=None) -> None:
         self._closing = True
         try:
-            self._flush_progress()
+            for tab in self.tabs:
+                try:
+                    self.settings.update_recent_page(str(tab.session.path), tab.current_page)
+                except Exception:
+                    pass
+            self.settings.tone = self.tone
+            self.settings.save()
         except Exception:
             pass
         if self._render_loop_task is not None:
@@ -1968,9 +2300,10 @@ class PDFHeroApp:
                 self._render_loop_task.cancel()
             except Exception:
                 pass
-        session = self.session
-        if session is not None:
+        for tab in list(self.tabs):
             try:
-                session.close()
+                tab.session.close()
             except Exception:
                 pass
+        self.tabs.clear()
+        self.active = None
